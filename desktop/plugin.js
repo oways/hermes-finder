@@ -1097,6 +1097,31 @@ function ContextMenu({ menu, ops }) {
       sep(),
       item('add', 'New group…', () => ops.setMenuMode('newgroup'))
     )
+  } else if (menu.mode === 'newsessioningroup') {
+    const coll = menu.coll
+    const projects = (coll?.projects || []).filter(p => p && p.path && !p.isNoProject)
+    content = h(
+      'div',
+      { className: 'flex max-h-[300px] flex-col overflow-auto' },
+      heading(`New session in ${coll?.name || 'group'}`),
+      projects.length
+        ? projects.map(p =>
+            h(
+              'button',
+              {
+                key: p.id,
+                type: 'button',
+                onClick: () => ops.newSessionInProject(p),
+                className: 'flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[0.75rem] text-(--ui-text-secondary) transition-colors hover:bg-(--chrome-action-hover)'
+              },
+              h(Codicon, { name: 'folder', size: '0.8125rem', className: 'text-(--ui-text-tertiary)' }),
+              h('span', { className: 'min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap', title: p.name }, p.name)
+            )
+          )
+        : h('div', { className: 'px-1.5 py-2 text-[0.75rem] text-(--ui-text-quaternary)' }, 'No folder-backed projects in this group. Create a project here first.'),
+      sep(),
+      item('arrow-left', 'Back', () => ops.setMenuMode('root'))
+    )
   } else if (menu.mode === 'movesession') {
     const currentCwd = String(menu.session?.cwd || '').trim()
     const needle = String(menu.moveNeedle || '').trim().toLowerCase()
@@ -1167,8 +1192,9 @@ function ContextMenu({ menu, ops }) {
     content = h(
       'div',
       { className: 'flex flex-col' },
+      item('add', 'New session in this group…', () => ops.setMenuMode('newsessioningroup')),
       item('new-folder', 'New project here', () => ops.setMenuMode('newproject')),
-      item('add', 'New group…', () => ops.setMenuMode('newgroup')),
+      item('layers', 'New group…', () => ops.setMenuMode('newgroup')),
       item('edit', 'Rename group…', () => ops.setMenuMode('rename')),
       item(ops.blurGroups && ops.blurGroups[c.id] ? 'eye-closed' : 'eye', ops.blurGroups && ops.blurGroups[c.id] ? 'Unblur group' : 'Blur group', () => ops.toggleBlurGroup(c.id)),
       h('div', { className: 'px-1 pt-1' }, heading('Group colour'), colorSwatches(c.color, col => ops.setCollectionColor(c.id, col), () => ops.setCollectionColor(c.id, ''))),
