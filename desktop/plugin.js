@@ -1192,7 +1192,8 @@ function ContextMenu({ menu, ops }) {
     content = h(
       'div',
       { className: 'flex flex-col' },
-      item('add', 'New session in this group…', () => ops.setMenuMode('newsessioningroup')),
+      item('add', 'New standalone session', () => { ops.newSession(); ops.closeMenu() }),
+      item('folder', 'New session in a project…', () => ops.setMenuMode('newsessioningroup')),
       item('new-folder', 'New project here', () => ops.setMenuMode('newproject')),
       item('layers', 'New group…', () => ops.setMenuMode('newgroup')),
       item('edit', 'Rename group…', () => ops.setMenuMode('rename')),
