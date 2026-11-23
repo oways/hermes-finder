@@ -1623,6 +1623,30 @@ function FinderPane() {
   }, [currentOrderIds, setOrder])
 
   const invalidate = useCallback(() => qc.invalidateQueries({ queryKey: ['finder', 'tree'] }), [qc])
+  const showCreatedProject = useCallback(
+    project => {
+      if (!project || !project.id) throw new Error('The gateway returned no project record.')
+      const folder = project.primary_path ||
+        (Array.isArray(project.folders) && (project.folders.find(f => f && f.is_primary) || project.folders[0])?.path) ||
+        null
+      const node = normalizeNode({
+        id: project.id,
+        label: project.name,
+        path: folder,
+        color: project.color,
+        icon: project.icon,
+        sessionCount: 0,
+        previewSessions: []
+      })
+      qc.setQueryData(['finder', 'tree', profile || 'default'], old => {
+        if (!old || !Array.isArray(old.projects)) return old
+        if (old.projects.some(item => item.id === node.id)) return old
+        return { ...old, projects: [...old.projects, node] }
+      })
+      return invalidate()
+    },
+    [invalidate, profile, qc]
+  )
   const rpc = useCallback(
     (method, params, okMsg) =>
       Promise.resolve(host.request(method, params))
@@ -1740,15 +1764,18 @@ function FinderPane() {
     if (newProjIdeaRef.current) newProjIdeaRef.current.value = ''
     setCreating(false)
     const params = { name, folders: [cwd], primary_path: cwd, use: false }
-    Promise.resolve(host.request('projects.create', params))
-      .then(res => {
+    void (async () => {
+      try {
+        const res = await host.request('projects.create', params)
         const project = res?.project
-        if (idea) void writeProjectIdeaFile(cwd, name, idea)
+        if (idea) await writeProjectIdeaFile(cwd, name, idea)
+        await showCreatedProject(project)
         host.notify({ kind: 'success', message: 'Project created' })
-        invalidate()
-      })
-      .catch(err => host.notify({ kind: 'error', message: `projects.create failed: ${err?.message || err}` }))
-  }, [invalidate])
+      } catch (err) {
+        host.notify({ kind: 'error', message: `projects.create failed: ${err?.message || err}` })
+      }
+    })()
+  }, [showCreatedProject])
   const newSession = useCallback(() => host.newChat(), [])
 
   // pins
@@ -1925,17 +1952,20 @@ function FinderPane() {
         return
       }
       const params = { name: n, folders: [folder], primary_path: folder, use: false }
-      Promise.resolve(host.request('projects.create', params))
-        .then(res => {
-          const pid = res && res.project && res.project.id
-          if (pid && goal) void writeProjectIdeaFile(folder, n, goal)
-          if (pid && groupId && groupId !== DEFAULT_GROUP_ID) setGroupOf(prev => ({ ...prev, [pid]: groupId }))
+      void (async () => {
+        try {
+          const res = await host.request('projects.create', params)
+          const project = res && res.project
+          if (goal) await writeProjectIdeaFile(folder, n, goal)
+          await showCreatedProject(project)
+          if (groupId && groupId !== DEFAULT_GROUP_ID) setGroupOf(prev => ({ ...prev, [project.id]: groupId }))
           host.notify({ kind: 'success', message: 'Project created with the selected folder' })
-          invalidate()
-        })
-        .catch(err => host.notify({ kind: 'error', message: `projects.create failed: ${(err && err.message) || err}` }))
+        } catch (err) {
+          host.notify({ kind: 'error', message: `projects.create failed: ${(err && err.message) || err}` })
+        }
+      })()
     },
-    [invalidate, setGroupOf]
+    [setGroupOf, showCreatedProject]
   )
   const commitNewProject = useCallback(
     (name, idea) => {
