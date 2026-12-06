@@ -53,8 +53,11 @@ Then run **Reload desktop plugins** from the Command Palette (Cmd/Ctrl + K).
 
 ## 🔒 Privacy and safety
 
-Desktop only. It uses the public plugin SDK, makes no network calls and sends no
-telemetry. Your colours, order and preferences are stored locally. Everything it
+Desktop only. It uses the public plugin SDK, makes no external network calls and
+sends no
+telemetry. Your groups, pins, colours and project order are mirrored to the
+connected gateway (the active profile's UI metadata), so they follow you between
+machines; per-device view settings like blur stay local. Everything it
 shows comes from your own gateway.
 
 ## 🧩 Requirements
