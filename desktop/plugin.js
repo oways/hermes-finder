@@ -79,6 +79,44 @@ const GROUPS_KEY = 'groups'
 const GROUPOF_KEY = 'groupOf'
 const COLLAPSED_KEY = 'collapsedGroups'
 
+// -- gateway sync: organisation state mirrored into the profile's ui_meta.finder
+//    (the same gateway-side store Bot Mode / Session Styler use), so groups,
+//    pins, colours and order follow the user across machines. The per-device
+//    view settings (privacy, blur-all, sort choice, stats, pane) never sync.
+const META_KEY = 'finder'
+const SYNC_KEYS = [GROUPS_KEY, GROUPOF_KEY, COLLAPSED_KEY, ORDER_KEY, SCOLORS_KEY, PINP_KEY, PINS_KEY, BLURP_KEY, BLURG_KEY]
+const SYNC_FALLBACKS = { [GROUPS_KEY]: [], [GROUPOF_KEY]: {}, [COLLAPSED_KEY]: {}, [ORDER_KEY]: [], [SCOLORS_KEY]: {}, [PINP_KEY]: {}, [PINS_KEY]: {}, [BLURP_KEY]: {}, [BLURG_KEY]: {} }
+
+function mergeFinderData(remote, local) {
+  const out = {}
+  for (const key of SYNC_KEYS) {
+    const r = remote && key in remote ? remote[key] : undefined
+    const l = local && key in local ? local[key] : undefined
+    if (key === GROUPS_KEY) {
+      const byId = new Map()
+      for (const g of Array.isArray(l) ? l : []) if (g && g.id) byId.set(g.id, g)
+      for (const g of Array.isArray(r) ? r : []) if (g && g.id) byId.set(g.id, g)
+      out[key] = [...byId.values()]
+    } else if (key === ORDER_KEY) {
+      const seen = new Set()
+      const merged = []
+      for (const id of [...(Array.isArray(r) ? r : []), ...(Array.isArray(l) ? l : [])]) {
+        if (!seen.has(id)) { seen.add(id); merged.push(id) }
+      }
+      out[key] = merged
+    } else if ((r && typeof r === 'object' && !Array.isArray(r)) || (l && typeof l === 'object' && !Array.isArray(l))) {
+      out[key] = { ...(l && typeof l === 'object' && !Array.isArray(l) ? l : {}), ...(r && typeof r === 'object' && !Array.isArray(r) ? r : {}) }
+    } else {
+      out[key] = r !== undefined ? r : l !== undefined ? l : SYNC_FALLBACKS[key]
+    }
+  }
+  return out
+}
+
+function finderSyncSig(data) {
+  return JSON.stringify(SYNC_KEYS.map(key => (data && data[key] !== undefined ? data[key] : SYNC_FALLBACKS[key])))
+}
+
 
 const DEFAULT_GROUP_ID = 'general'
 const DEFAULT_GROUP_NAME = 'General projects'
@@ -1443,6 +1481,141 @@ function FinderPane() {
   const [groupsRaw, setGroupsRaw] = usePersisted(GROUPS_KEY, [])
   const [groupOf, setGroupOf] = usePersisted(GROUPOF_KEY, {})
   const [collapsed, setCollapsed] = usePersisted(COLLAPSED_KEY, {})
+
+  // -- gateway sync of organisation state (profile ui_meta.finder) --------------
+  const syncState = useRef({ rev: null, ready: false, timer: null, iv: null })
+  const lastSyncedSig = useRef(null)
+  const syncSetters = useRef({})
+  syncSetters.current = {
+    [GROUPS_KEY]: setGroupsRaw,
+    [GROUPOF_KEY]: setGroupOf,
+    [COLLAPSED_KEY]: setCollapsed,
+    [ORDER_KEY]: setOrder,
+    [SCOLORS_KEY]: setSessionColors,
+    [PINP_KEY]: setPinnedProjects,
+    [PINS_KEY]: setPinnedSessions,
+    [BLURP_KEY]: setBlurProjects,
+    [BLURG_KEY]: setBlurGroups
+  }
+  const profileName = profile || 'default'
+
+  const readLocalSyncData = useCallback(() => {
+    const out = {}
+    for (const key of SYNC_KEYS) {
+      try { out[key] = storage ? storage.get(key, SYNC_FALLBACKS[key]) : SYNC_FALLBACKS[key] } catch { out[key] = SYNC_FALLBACKS[key] }
+    }
+    return out
+  }, [])
+
+  const applyRemoteSyncData = useCallback(data => {
+    for (const key of SYNC_KEYS) {
+      const setter = syncSetters.current[key]
+      if (typeof setter === 'function' && data && data[key] !== undefined) setter(data[key])
+    }
+  }, [])
+
+  const fetchRemoteSync = useCallback(async () => {
+    const res = await host.request('profiles.list', {})
+    const rows = res?.profiles || res?.rows || (Array.isArray(res) ? res : [])
+    const row = rows.find(r => r && (r.name === profileName || r.id === profileName))
+    if (!row) return { missing: true }
+    const raw = row.ui_meta && typeof row.ui_meta === 'object' ? row.ui_meta[META_KEY] : null
+    const rev = (row.ui_meta_revisions && typeof row.ui_meta_revisions[META_KEY] === 'number') ? row.ui_meta_revisions[META_KEY] : 0
+    return { missing: false, meta: raw && typeof raw === 'object' ? raw : null, rev }
+  }, [profileName])
+
+  const pushSync = useCallback(async () => {
+    const st = syncState.current
+    const payload = { updatedAt: Date.now(), data: readLocalSyncData() }
+    try {
+      const params = { name: profileName, ui_meta: { [META_KEY]: payload } }
+      if (typeof st.rev === 'number') params.ui_meta_expected_revisions = { [META_KEY]: st.rev }
+      const res = await host.request('profiles.configure', params)
+      const applied = res?.applied || {}
+      if (applied.ui_meta === true) {
+        if (typeof applied.ui_meta_revisions?.[META_KEY] === 'number') st.rev = applied.ui_meta_revisions[META_KEY]
+        lastSyncedSig.current = finderSyncSig(payload.data)
+        return true
+      }
+      if (applied.ui_meta_conflicts) {
+        const remote = await fetchRemoteSync()
+        if (!remote.missing && remote.meta && remote.meta.data) {
+          const merged = mergeFinderData(remote.meta.data, readLocalSyncData())
+          applyRemoteSyncData(merged)
+          lastSyncedSig.current = finderSyncSig(merged)
+        }
+      }
+    } catch { /* gateway unreachable: local state stays authoritative, next edit retries */ }
+    return false
+  }, [profileName, readLocalSyncData, applyRemoteSyncData, fetchRemoteSync])
+
+  const scheduleSyncPush = useCallback(() => {
+    const st = syncState.current
+    if (!st.ready) return
+    if (st.timer) clearTimeout(st.timer)
+    st.timer = setTimeout(() => { st.timer = null; pushSync() }, 1200)
+  }, [pushSync])
+
+  useEffect(() => {
+    let alive = true
+    const st = syncState.current
+    st.ready = false
+    ;(async () => {
+      let remote = null
+      try { remote = await fetchRemoteSync() } catch { /* offline: work local-only */ }
+      if (!alive) return
+      if (remote && !remote.missing) {
+        st.rev = remote.rev
+        if (remote.meta && remote.meta.data) {
+          const merged = mergeFinderData(remote.meta.data, readLocalSyncData())
+          const mergedSig = finderSyncSig(merged)
+          applyRemoteSyncData(merged)
+          lastSyncedSig.current = mergedSig
+          if (mergedSig !== finderSyncSig(remote.meta.data)) scheduleSyncPush()
+        }
+      } else if (remote && remote.missing) {
+        // First Finder run against this gateway: seed it with this device's state.
+        lastSyncedSig.current = finderSyncSig(readLocalSyncData())
+        await pushSync()
+      }
+      if (!alive) return
+      st.ready = true
+    })()
+    st.iv = setInterval(() => {
+      if (!syncState.current.ready || syncState.current.timer) return
+      fetchRemoteSync().then(remote => {
+        if (!alive || remote.missing) return
+        if (typeof syncState.current.rev === 'number' && remote.rev > syncState.current.rev) {
+          const merged = mergeFinderData(remote.meta && remote.meta.data ? remote.meta.data : {}, readLocalSyncData())
+          applyRemoteSyncData(merged)
+          lastSyncedSig.current = finderSyncSig(merged)
+        }
+        if (typeof remote.rev === 'number') syncState.current.rev = remote.rev
+      }).catch(() => {})
+    }, 20000)
+    return () => {
+      alive = false
+      if (st.iv) clearInterval(st.iv)
+      if (st.timer) { clearTimeout(st.timer); st.timer = null }
+    }
+  }, [fetchRemoteSync, readLocalSyncData, applyRemoteSyncData, pushSync, scheduleSyncPush])
+
+  const currentSyncSig = finderSyncSig({
+    [GROUPS_KEY]: groupsRaw,
+    [GROUPOF_KEY]: groupOf,
+    [COLLAPSED_KEY]: collapsed,
+    [ORDER_KEY]: order,
+    [SCOLORS_KEY]: sessionColors,
+    [PINP_KEY]: pinnedProjects,
+    [PINS_KEY]: pinnedSessions,
+    [BLURP_KEY]: blurProjects,
+    [BLURG_KEY]: blurGroups
+  })
+  useEffect(() => {
+    if (!syncState.current.ready) return
+    if (lastSyncedSig.current === currentSyncSig) return
+    scheduleSyncPush()
+  }, [currentSyncSig, scheduleSyncPush])
 
 
   const groupsDef = useMemo(() => ensureGroups(groupsRaw), [groupsRaw])
