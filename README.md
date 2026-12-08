@@ -9,7 +9,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Hermes-Desktop%20Plugin-6366f1?style=flat-square" alt="Hermes Desktop Plugin" />
   <a href="https://hermes-agent.nousresearch.com/docs/plugins/finder"><img src="https://img.shields.io/badge/Hermes%20Marketplace-listed-22c55e?style=flat-square" alt="Listed in the Hermes Marketplace" /></a>
-  <img src="https://img.shields.io/badge/version-v1.2.0-6366f1?style=flat-square" alt="Version 1.2.0" />
+  <img src="https://img.shields.io/badge/version-v1.2.1-6366f1?style=flat-square" alt="Version 1.2.1" />
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license" />
 </p>
 
@@ -29,6 +29,7 @@ the sidebar with one search box that spans your whole workspace.
 - 📁 **Groups.** Organise projects into your own groups and move projects between them.
 - 🫥 **Privacy / blur.** Hide sensitive names per project, per group, or all at once.
 - 📌 **Pin** the projects and sessions you use most.
+- ⚡ **Pinned and Active shelves** at the top: your pinned sessions, plus every session used in the last hour.
 - ↕️ **Sort** by last active, name, token use, cost, or a custom order.
 - ☑️ **Multi-select** sessions for bulk archive, delete, colour or move.
 - 🖱️ **Right-click menus** to create, rename, recolour, move, archive and delete.
