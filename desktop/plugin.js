@@ -49,6 +49,11 @@ const SESSION_LIMIT = 5000
 const FLAT_CAP = 600
 const PROJECT_SESSION_PREVIEW = 3
 const GROUP_PROJECT_PREVIEW = 3
+const ACTIVE_WINDOW_SECONDS = 60 * 60
+const RECENT_SECTION_ID = '__recent__'
+const PINNED_SECTION_ID = '__pinned__'
+const PINNED_SHELF = { id: PINNED_SECTION_ID, title: 'Pinned sessions', icon: 'pinned' }
+const RECENT_SHELF = { id: RECENT_SECTION_ID, title: 'Active sessions', icon: 'pulse', hint: 'last hour', tip: 'Sessions used in the last hour' }
 const ELLIPSIS_STYLE = {
   display: 'block',
   minWidth: 0,
@@ -148,6 +153,7 @@ function ensureBlurStyle() {
     el.id = BLUR_STYLE_ID
     el.textContent = [
       '.finder-blur{filter:blur(6px);transition:filter .15s ease}.finder-blur:hover{filter:none}',
+      '@keyframes finder-live-dot{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.55);opacity:.45}}.finder-live-dot{animation:finder-live-dot 1.6s ease-in-out infinite;transform-origin:center}@media (prefers-reduced-motion:reduce){.finder-live-dot{animation:none}}',
       '@keyframes finder-focus-breathe{0%,100%{transform:scale(.82);opacity:.45}50%{transform:scale(1.12);opacity:1}}@keyframes finder-focus-wave{0%{transform:translateX(-18%) skewY(-2deg)}50%{transform:translateX(0) skewY(2deg)}100%{transform:translateX(18%) skewY(-2deg)}}@keyframes finder-focus-pulse{0%,100%{transform:scaleX(.72);opacity:.3}50%{transform:scaleX(1);opacity:.9}}@keyframes finder-focus-heartbeat{0%,34%,68%,100%{transform:scale(.72);opacity:.25}39%,48%{transform:scale(1.08);opacity:1}53%,61%{transform:scale(.86);opacity:.6}}.finder-focus-banner{background:color-mix(in srgb,var(--finder-focus-color) 24%,transparent);border-color:color-mix(in srgb,var(--finder-focus-color) 58%,var(--ui-stroke-secondary));box-shadow:inset 0 0 22px color-mix(in srgb,var(--finder-focus-color) 28%,transparent),0 0 10px color-mix(in srgb,var(--finder-focus-color) 16%,transparent)}.finder-focus-banner-study{--finder-focus-color:var(--ui-blue)}.finder-focus-banner-work{--finder-focus-color:var(--ui-accent)}.finder-focus-banner-super{--finder-focus-color:var(--ui-red)}.finder-focus-wave{position:absolute;left:-22%;top:25%;width:144%;height:70%;border:1px solid color-mix(in srgb,var(--finder-focus-color) 68%,transparent);border-radius:50%;animation:finder-focus-wave 8s ease-in-out infinite}.finder-focus-wave:nth-child(2){top:42%;opacity:.52;animation-duration:11s;animation-delay:-3s}.finder-focus-wave:nth-child(3){top:8%;opacity:.3;animation-duration:14s;animation-delay:-6s}.finder-focus-banner-work .finder-focus-wave{height:28%;top:36%;border-radius:999px;animation-name:finder-focus-pulse;animation-duration:2.4s}.finder-focus-banner-work .finder-focus-wave:nth-child(2){top:51%;animation-delay:-.8s}.finder-focus-banner-work .finder-focus-wave:nth-child(3){top:21%;animation-delay:-1.6s}.finder-focus-banner-super .finder-focus-wave{border-width:2px;animation-name:finder-focus-heartbeat;animation-duration:1.25s}.finder-focus-banner-super .finder-focus-wave:nth-child(2){animation-delay:-.42s}.finder-focus-banner-super .finder-focus-wave:nth-child(3){animation-delay:-.84s}@media (prefers-reduced-motion:reduce){.finder-focus-breathe,.finder-focus-wave{animation:none!important}}'
     ].join('')
     document.head.appendChild(el)
@@ -625,9 +631,13 @@ function FocusModeWidget({ mode, setMode, panel = false }) {
 
 // -- session row -----------------------------------------------------------------
 function renderSession(s, ops, blur) {
-  const { needle, showStats, focusedId, focusedBusy, flat, sessionColors, unreadSessions, selectMode, selected } = ops
+  const { needle, showStats, focusedId, focusedBusy, flat, sessionColors, unreadSessions, selectMode, selected, liveActive } = ops
   const active = s.id === focusedId
   const running = active && focusedBusy
+  // In the Active-sessions shelf, give the currently-open session a gentle
+  // "live" dot pulse even when it is idle; the stronger arc still takes over
+  // while it is genuinely mid-turn.
+  const liveDot = active && !running && Boolean(liveActive)
   const isSel = selectMode && selected && selected.has(s.id)
   const unread = unreadSessions && Object.prototype.hasOwnProperty.call(unreadSessions, s.id)
     ? Boolean(unreadSessions[s.id])
@@ -660,7 +670,8 @@ function renderSession(s, ops, blur) {
         className: cn(
           'mt-1.5 size-1.5 shrink-0 rounded-full',
           !customColor && (active || unread) ? 'bg-(--ui-accent)' : '',
-          !customColor && !active && !unread ? 'bg-(--ui-text-quaternary) opacity-50' : ''
+          !customColor && !active && !unread ? 'bg-(--ui-text-quaternary) opacity-50' : '',
+          liveDot ? 'finder-live-dot' : ''
         ),
         style: dotStyle
       })
@@ -935,6 +946,45 @@ function renderCollection(coll, ops, groupsOnly = false) {
       : null
 
   return h('div', { key: `coll-${coll.id}`, className: 'select-none' }, header, body)
+}
+
+// -- session shelves (top of the grouped view) -----------------------------------
+// Quick-access shelves (Pinned, Active sessions) listed above the groups. Rows
+// reuse renderSession, so each one carries the full right-click action menu
+// (open, pin, rename, colour, branch, export, archive, delete).
+function renderShelf(shelf, sessions, ops) {
+  if (!sessions.length) return null
+  const expanded = ops.isCollExpanded(shelf.id)
+  const chevron = expanded ? 'chevron-down' : 'chevron-right'
+  const header = h(
+    'div',
+    { className: 'flex items-center gap-0.5 rounded-md transition-[background-color,box-shadow,transform] duration-200 ease-out hover:translate-x-0.5 hover:shadow-[inset_2px_0_0_var(--ui-accent)]' },
+    h(
+      'button',
+      {
+        type: 'button',
+        onClick: () => ops.onToggleColl(shelf.id),
+        title: shelf.tip || shelf.title,
+        className: 'flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden rounded-md px-1 py-1 text-left transition-colors hover:bg-(--chrome-action-hover)'
+      },
+      h(Codicon, { name: chevron, size: '0.8125rem', className: 'shrink-0 text-(--ui-text-quaternary)' }),
+      h(Codicon, { name: shelf.icon, size: '0.8125rem', className: 'shrink-0 text-(--ui-accent)' }),
+      h('span', { className: 'min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[0.6875rem] font-semibold uppercase tracking-wide text-(--ui-text-tertiary)' }, shelf.title),
+      shelf.hint ? h('span', { className: 'shrink-0 text-[0.625rem] text-(--ui-text-quaternary)' }, shelf.hint) : null,
+      h(
+        'span',
+        {
+          className: 'ml-1 shrink-0 rounded-full px-1.5 text-[0.625rem] font-semibold leading-4 text-(--ui-accent)',
+          style: { backgroundColor: 'color-mix(in srgb, var(--ui-accent) 16%, transparent)' }
+        },
+        `${sessions.length}`
+      )
+    )
+  )
+  const body = expanded
+    ? h('div', { className: 'flex flex-col gap-0.5 pb-1' }, ...sessions.map(s => renderSession(s, ops, ops.isBlurred ? ops.isBlurred(s.ownerId) : false)))
+    : null
+  return h('div', { key: `shelf-${shelf.id}`, className: 'mb-1 select-none border-b border-(--ui-stroke-secondary) pb-1' }, header, body)
 }
 
 // -- colour swatch row (shared) --------------------------------------------------
@@ -1741,10 +1791,68 @@ function FinderPane() {
     })
   }, [])
   const isShowingAllProjects = useCallback(id => revealedProjects.has(id), [revealedProjects])
-  const anyExpanded = allProjectIds.some(id => expanded.has(id))
+  const allGroupIds = useMemo(() => collections.map(c => c.id), [collections])
+  // Every session across every project (deduped, with owner info), newest
+  // first. Feeds the Pinned and Active-sessions shelves above the groups.
+  const allSessionsFlat = useMemo(() => {
+    const projects = data?.projects || []
+    const seen = new Set()
+    const flat = []
+    for (const p of projects) {
+      for (const s of p.sessions || []) {
+        if (seen.has(s.id)) continue
+        seen.add(s.id)
+        flat.push({ ...s, ownerName: p.isNoProject ? '' : p.name, ownerId: p.id })
+      }
+    }
+    flat.sort((a, b) => (b.lastActive || 0) - (a.lastActive || 0))
+    return flat
+  }, [data])
+  // Active = used within the last hour. A 30 s clock re-evaluates the window so
+  // sessions age out even when the tree data itself has not changed.
+  const [nowSec, setNowSec] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    const t = setInterval(() => setNowSec(Date.now() / 1000), 30000)
+    return () => clearInterval(t)
+  }, [])
+  const recentSessions = useMemo(
+    () => allSessionsFlat.filter(s => s.lastActive && nowSec - s.lastActive <= ACTIVE_WINDOW_SECONDS),
+    [allSessionsFlat, nowSec]
+  )
+  const pinnedShelfSessions = useMemo(
+    () => allSessionsFlat.filter(s => (pinnedSessions && pinnedSessions[s.id]) || s.pinned),
+    [allSessionsFlat, pinnedSessions]
+  )
+  // "Collapse all" works on every level: the Pinned and Active-sessions
+  // shelves, the user's groups (collapsed map) and each project's session list
+  // (expanded set). "Open" means any of those is currently showing its contents.
+  const collapseTargets = useMemo(() => {
+    const ids = [...allGroupIds]
+    if (pinnedShelfSessions.length) ids.push(PINNED_SECTION_ID)
+    if (recentSessions.length) ids.push(RECENT_SECTION_ID)
+    return ids
+  }, [allGroupIds, pinnedShelfSessions.length, recentSessions.length])
+  const anyExpanded = allProjectIds.some(id => expanded.has(id)) || collapseTargets.some(id => !collapsed[id])
   const toggleAll = useCallback(() => {
-    setExpanded(prev => (allProjectIds.some(id => prev.has(id)) ? new Set() : new Set(allProjectIds)))
-  }, [allProjectIds])
+    const open = allProjectIds.some(id => expanded.has(id)) || collapseTargets.some(id => !collapsed[id])
+    if (open) {
+      setExpanded(new Set())
+      setRevealedProjects(new Set())
+      setRevealedSessions(new Set())
+      setCollapsed(prev => {
+        const next = { ...prev }
+        for (const id of collapseTargets) next[id] = true
+        return next
+      })
+    } else {
+      setExpanded(new Set(allProjectIds))
+      setCollapsed(prev => {
+        const next = { ...prev }
+        for (const id of collapseTargets) delete next[id]
+        return next
+      })
+    }
+  }, [allProjectIds, collapseTargets, expanded, collapsed, setExpanded, setCollapsed, setRevealedProjects, setRevealedSessions])
 
   const toggleColl = useCallback(id => {
     const closing = Boolean(collapsed[id])
@@ -2384,6 +2492,8 @@ function FinderPane() {
       h(
         'div',
         { className: 'flex flex-col gap-0.5 p-1.5' },
+        !needle ? renderShelf(PINNED_SHELF, pinnedShelfSessions, { ...ops, flat: true, liveActive: true }) : null,
+        !needle ? renderShelf(RECENT_SHELF, recentSessions, { ...ops, flat: true, liveActive: true }) : null,
         ...collections.map(c => renderCollection(c, ops)),
         view.homeBucket ? renderGroup(view.homeBucket, ops) : null
       )
